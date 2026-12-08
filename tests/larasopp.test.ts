@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Larasopp from "../src";
+import Larasopp, { Reviver } from "../src";
+import { Reviver as PackageReviver } from "data-reviver";
 import { FakeWebSocket } from "./FakeWebSocket";
 
 type TChannels = {
@@ -359,3 +360,88 @@ describe('presence', () => {
 		expect(here).toHaveBeenCalledWith([{ id: 2, name: 'Bob' }, { id: 3, name: 'Cid' }]);
 	});
 });
+
+describe('data-reviver', () => {
+	const receivePosted = (client: ReturnType<typeof create>, message: unknown) => {
+		const posted = vi.fn();
+		client.subscribe('news').listen('Posted', posted);
+		client.connect();
+		FakeWebSocket.last.identify();
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'Posted', message });
+		return posted;
+	};
+
+	it('re-exports Reviver and createReviver from data-reviver', async () => {
+		const { createReviver } = await import('../src');
+		expect(Reviver).toBe(PackageReviver);
+		expect(createReviver()).toBeInstanceOf(PackageReviver);
+	});
+
+	it('applies object rules from dataReviver with reviverDepth', () => {
+		const client = create({
+			dataReviver: { 'id&route': (obj: any) => ({ ...obj, revived: true }) },
+			reviverDepth: true
+		});
+		const posted = receivePosted(client, { images: [{ id: 1, route: '/a' }] });
+		expect(posted).toHaveBeenCalledWith({ images: [{ id: 1, route: '/a', revived: true }] });
+	});
+
+	it('does not reach nested objects without reviverDepth', () => {
+		const client = create({ dataReviver: { 'id&route': (obj: any) => ({ ...obj, revived: true }) } });
+		const posted = receivePosted(client, { images: [{ id: 1, route: '/a' }] });
+		expect(posted).toHaveBeenCalledWith({ images: [{ id: 1, route: '/a' }] });
+	});
+
+	it('does not turn createdAt and updatedAt into Dates on its own', () => {
+		const client = create({ dataReviver: { price: (value: number) => value * 100 } });
+		const posted = receivePosted(client, { createdAt: '2024-01-01', updatedAt: 0, price: 1 });
+		expect(posted).toHaveBeenCalledWith({ createdAt: '2024-01-01', updatedAt: 0, price: 100 });
+	});
+
+	it('turns createdAt into a Date only with an explicit rule', () => {
+		const client = create({ dataReviver: { createdAt: (value: string) => new Date(value) } });
+		const posted = receivePosted(client, { createdAt: '2024-01-01T00:00:00.000Z' });
+		expect(posted).toHaveBeenCalledWith({ createdAt: new Date('2024-01-01T00:00:00.000Z') });
+	});
+
+	it('uses a Reviver instance in reviver as is', () => {
+		const client = create({
+			reviver: new Reviver({ fields: { price: (value: number) => value * 100 }, skipNull: true }),
+			dataReviver: { price: () => 'ignored' }
+		});
+		const posted = receivePosted(client, { price: 2, createdAt: 'x' });
+		expect(posted).toHaveBeenCalledWith({ price: 200, createdAt: 'x' });
+	});
+
+	it('keeps a reviver function as a plain JSON.parse reviver that disables dataReviver', () => {
+		const client = create({
+			reviver: (key, value) => (key === 'price' ? value * 10 : value),
+			dataReviver: { price: () => 'ignored' }
+		});
+		const posted = receivePosted(client, { price: 2 });
+		expect(posted).toHaveBeenCalledWith({ price: 20 });
+	});
+
+	it('builds the reviver once for all messages while the cache is on', () => {
+		const spy = vi.spyOn(PackageReviver.prototype, 'parse');
+		const client = create({ dataReviver: { price: (value: number) => value * 100 } });
+		receivePosted(client, { price: 1 });
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'Posted', message: { price: 2 } });
+
+		expect(spy.mock.instances.length).toBeGreaterThan(2);
+		expect(new Set(spy.mock.instances).size).toBe(1);
+	});
+
+	it('picks up rules added to the same dataReviver object with reviverCache: false', () => {
+		const dataReviver: Record<string, (value: any) => any> = {};
+		const client = create({ dataReviver, reviverCache: false });
+		const posted = receivePosted(client, { price: 1 });
+
+		dataReviver.price = value => value * 100;
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'Posted', message: { price: 2 } });
+
+		expect(posted).toHaveBeenNthCalledWith(1, { price: 1 });
+		expect(posted).toHaveBeenNthCalledWith(2, { price: 200 });
+	});
+});
+

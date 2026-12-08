@@ -1,3 +1,4 @@
+import type { NativeReviver, ReviverLike, ReviverRules } from "data-reviver";
 import type Listener from "./Listener";
 import {
 	SocketEvents,
@@ -31,15 +32,19 @@ export type TMessage<T> = {
 	me?: true | 'refresh';
 };
 
-export type TConfigDataReviver = {
-	[index: string]: (value: any) => any;
-};
+/** data-reviver rules: a key without `& = ! < >` is a field rule, a key with them is an object rule. */
+export type TConfigDataReviver = ReviverRules;
 
 export interface IConfig {
 	host: string;
 	token?: string;
-	reviver?: (this: any, key: string, value: any) => any;
+	/** A JSON.parse reviver function, or a Reviver instance from data-reviver. */
+	reviver?: NativeReviver | ReviverLike;
 	dataReviver?: TConfigDataReviver;
+	/** Apply the object rules of dataReviver at any depth, not only to the message root. */
+	reviverDepth?: boolean;
+	/** Reuse the built reviver until reviver, dataReviver or reviverDepth change. Default: true. */
+	reviverCache?: boolean;
 	reconnect?: number;
 	reconnectDelay?: number;
 	debug?: boolean;

@@ -8,6 +8,6 @@ export default defineConfig({
 	sourcemap: true,
 	clean: true,
 	target: "es2016",
-	// easy-event-emitter stays a dependency, not bundled into the package
-	external: ["easy-event-emitter"]
+	// easy-event-emitter and data-reviver stay dependencies, not bundled into the package
+	external: ["easy-event-emitter", "data-reviver"]
 });

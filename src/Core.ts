@@ -1,5 +1,6 @@
 import EventEmitter from "easy-event-emitter";
 import { ListenerEvents, channelKey } from "./constants";
+import { resolveReviver } from "./resolveReviver";
 import type {
 	IConfig,
 	TListenerEvents,
@@ -169,26 +170,7 @@ abstract class Core {
 	}
 
 	private jsonParse(str: string) {
-		if (this.config) {
-			if (typeof this.config.reviver === 'function') {
-				return JSON.parse(str, this.config.reviver);
-			}
-
-			if (this.config.dataReviver) {
-				const replace = this.config.dataReviver;
-				return JSON.parse(str, (key, value) => {
-					if (key === "createdAt" || key === "updatedAt") {
-						return new Date(value);
-					}
-					if (key in replace && typeof replace[key] === 'function') {
-						return replace[key](value);
-					}
-					return value;
-				});
-			}
-		}
-
-		return JSON.parse(str);
+		return resolveReviver(this.config).parse(str);
 	}
 
 	private handleMessage(e: MessageEvent): void {

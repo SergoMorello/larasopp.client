@@ -84,12 +84,65 @@ const larasopp = new Larasopp<ChannelsEvents, MyUser>({
 interface IConfig {
   host: string;                    // WebSocket server URL
   token?: string;                  // Authentication token
-  reviver?: (key: string, value: any) => any;  // JSON reviver function
-  dataReviver?: { [key: string]: (value: any) => any };  // Per-key revivers
+  reviver?: ((key: string, value: any) => any) | Reviver;  // JSON reviver function or a data-reviver instance
+  dataReviver?: { [key: string]: (value: any) => any };     // Field and object rules, see below
+  reviverDepth?: boolean;          // Apply object rules at any depth (default: false)
+  reviverCache?: boolean;          // Reuse the built reviver (default: true)
   reconnect?: number;              // Max reconnection attempts
   reconnectDelay?: number;         // Delay between reconnections (ms)
 }
 ```
+
+### Transforming messages
+
+Incoming messages are parsed with [data-reviver](https://www.npmjs.com/package/data-reviver). A `dataReviver` key without `& = ! < >` is a field rule, applied to every field with that name at any depth. A key with them is an object rule, applied to every object that matches the condition.
+
+```typescript
+const larasopp = new Larasopp({
+  host: 'ws://127.0.0.1:3001',
+  token: 'your-token',
+  dataReviver: {
+    price: (value: number) => value / 100,                    // every "price" field
+    'id&route&ext': (image) => ({ ...image, url: toUrl(image) }) // every object with id, route and ext
+  },
+  reviverDepth: true // without it, object rules only check the message root
+});
+```
+
+Messages are not changed unless you add a rule. To get `Date` objects for timestamps, add the rules yourself:
+
+```typescript
+const toDate = (value: string) => new Date(value);
+
+const larasopp = new Larasopp({
+  host: 'ws://127.0.0.1:3001',
+  token: 'your-token',
+  dataReviver: { createdAt: toDate, updatedAt: toDate }
+});
+```
+
+For every data-reviver option, pass a ready-made instance in `reviver`. It is used as is, and `dataReviver`, `reviverDepth` and `reviverCache` are ignored:
+
+```typescript
+import Larasopp, { Reviver } from 'larasopp';
+
+const larasopp = new Larasopp({
+  host: 'ws://127.0.0.1:3001',
+  token: 'your-token',
+  reviver: new Reviver({
+    fields: { createdAt: (value) => new Date(value) },
+    objects: [{ when: 'id&route', revive: toImage }],
+    skipNull: true,
+    deep: true
+  })
+});
+```
+
+A plain function in `reviver` is a standard `JSON.parse` reviver, and `dataReviver` is ignored.
+
+#### Reviver cache
+
+The reviver built from `dataReviver` is compiled once and reused for every message. It is rebuilt when `reviver`, `dataReviver` or `reviverDepth` is replaced. Adding a key to the same `dataReviver` object is not picked up while the cache is on. Replace the object, or set `reviverCache: false` to rebuild the reviver for every message.
 
 ### Connection
 

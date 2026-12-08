@@ -157,6 +157,18 @@ export type {
 	EventListener
 };
 
+export {
+	Reviver,
+	createReviver
+} from "data-reviver";
+
+export type {
+	ReviverOptions,
+	ReviverRules,
+	ReviverLike,
+	ObjectRule
+} from "data-reviver";
+
 export type {
 	IConfig,
 	TChannelAccess,

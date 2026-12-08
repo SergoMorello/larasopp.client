@@ -2,7 +2,7 @@ import {
 	type EventListener
 } from "easy-event-emitter";
 import Core from "./Core";
-import { SocketEvents } from "./constants";
+import { SocketEvents, CLIENT_EVENT_PREFIX } from "./constants";
 import Listener from "./Listener";
 import type {
 	IConfig,
@@ -34,14 +34,14 @@ class Larasopp<TChannelsEvents = Record<string, Record<string, unknown>>, TUserT
 
 	public user(callback: (user: TUserType) => void) {
 		if (!this.status) return;
-		this.send({me: true});
 		this.events.once(`__SYSTEM:user`, callback);
+		this.send({me: true});
 	}
 
 	public userRefresh(callback: (user: TUserType) => void) {
 		if (!this.status) return;
-		this.send({me: 'refresh'});
 		this.events.once(`__SYSTEM:user-refresh`, callback);
+		this.send({me: 'refresh'});
 	}
 
 	public subscribe<K extends keyof TChannelsEvents>(channel: K): Listener<TChannelsEvents[K], TUserType> {
@@ -50,13 +50,29 @@ class Larasopp<TChannelsEvents = Record<string, Record<string, unknown>>, TUserT
 		return listener;
 	}
 
-	public unsubscribe<K extends keyof TChannelsEvents>(channel: K) {
-		if (!this.channels[channel]) return;
-		this.channels[channel]!.forEach((listener) => listener.remove());
+	/**
+	 * Leaves the channel. With a listener only that one is removed, and the channel is left
+	 * when it was the last: other parts of the app may still listen to it.
+	 */
+	public unsubscribe<K extends keyof TChannelsEvents>(channel: K, listener?: Listener<TChannelsEvents[K], TUserType>) {
+		const listeners = this.channels[channel];
+		if (!listeners) return;
+		if (listener) {
+			const index = listeners.indexOf(listener);
+			if (index === -1) return;
+			listeners.splice(index, 1);
+			listener.remove();
+			if (listeners.length) return;
+		}else{
+			listeners.forEach((item) => item.remove());
+		}
 		delete this.channels[channel];
-		this.send({
-			unsubscribe: channel as string
-		});
+		// A socket that is not ready yet has no subscriptions: the channel is just not subscribed again.
+		if (this.ready) {
+			this.send({
+				unsubscribe: channel as string
+			});
+		}
 	}
 
 	public trigger<K extends keyof TChannelsEvents, E extends keyof TChannelsEvents[K]>(
@@ -78,27 +94,31 @@ class Larasopp<TChannelsEvents = Record<string, Record<string, unknown>>, TUserT
 		event: string,
 		message: unknown,
 		permission: TPermissions = 'public',
+		/** @deprecated Messages are always sent after the subscriptions of the socket: no need to wait. */
 		waitSubscribe: boolean = false
 	): void {
-		const send = () => {
-			this.send({
-				channel: channel,
-				event: event,
-				message: message,
-				type: permission
-			});
-		};
-		
-		if (waitSubscribe) this.events.addListener(`${event}:${channel}`, send);
-		send();
+		if (permission !== 'private' && !event.startsWith(CLIENT_EVENT_PREFIX)) {
+			console.warn(`Larasopp: events sent to other clients must start with "${CLIENT_EVENT_PREFIX}", the server drops "${event}"`);
+		}
+		this.send({
+			channel: channel,
+			event: event,
+			message: message,
+			type: permission
+		});
 	}
 
 	private pushListener<K extends keyof TChannelsEvents>(channel: K, listener: Listener<TChannelsEvents[K], TUserType>): void {
 		if (!this.channels[channel]) {
 			this.channels[channel] = [];
-			this.send({
-				subscribe: channel as string
-			});
+			// Not ready yet: every channel is subscribed on "ready".
+			if (this.ready) {
+				this.send({
+					subscribe: channel as string
+				});
+			}else{
+				this.ensureConnected();
+			}
 		}
 		this.channels[channel]!.push(listener);
 	}
@@ -118,5 +138,12 @@ export type {
 	Listener,
 	EventListener
 };
+
+export type {
+	IConfig,
+	TChannelError,
+	TPermissions,
+	TUser
+} from "./types";
 
 export default Larasopp;

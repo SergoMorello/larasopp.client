@@ -10,15 +10,20 @@ abstract class Core {
 	public readonly events: EventEmitter;
 	private ws?: WebSocket;
 	private _socketId?: string;
+	private _ready: boolean;
 	private config: IConfig;
 	private reconnectCount: number;
-	private reconnectTimer?: NodeJS.Timeout;
+	private reconnectTimer?: ReturnType<typeof setTimeout>;
+	/** Messages sent before the server identified the socket: it ignores them until then. */
+	private queue: TMessage<unknown>[];
 
 	constructor(config: IConfig) {
 		this.events = new EventEmitter;
 		this.reconnectCount = 0;
+		this._ready = false;
+		this.queue = [];
 		this.config = config;
-		
+
 		this.handleOpen = this.handleOpen.bind(this);
 		this.handleClose = this.handleClose.bind(this);
 		this.handleError = this.handleError.bind(this);
@@ -35,12 +40,16 @@ abstract class Core {
 		return this.config;
 	}
 
+	/**
+	 * Sets the token. On an open socket the server identifies the user again;
+	 * if it is another user the socket gets a new "ready" and the channels are subscribed again.
+	 */
 	public setToken(token: string) {
 		this.config = {
 			...this.config,
 			token
 		};
-		if (this.status) {
+		if (this.ws && this.ws.readyState === this.ws.OPEN) {
 			this.send({
 				token
 			});
@@ -57,24 +66,32 @@ abstract class Core {
 	 * @returns {this}
 	 */
 	public connect(token?: string): this {
-		if (this.status) return this;
+		if (token) this.config = { ...this.config, token };
+		if (this.ws && (this.ws.readyState === this.ws.OPEN || this.ws.readyState === this.ws.CONNECTING)) return this;
 		if (this.config.debug) {
 			console.log('ws_connect');
 		}
+		if (!this.config.token) {
+			console.warn('Larasopp: no token, call connect(token) or setToken() first');
+			return this;
+		}
 		try {
-			if (token) this.setToken(token);
-			const host = this.config.host + '/token=' + this.config.token;
-			this.ws = new WebSocket(encodeURI(host));
-			this.ws.onopen = this.handleOpen;
-			this.ws.onclose = this.handleClose;
-			this.ws.onerror = this.handleError;
-			this.ws.onmessage = this.handleMessage;
+			// The token is sent in the first message, not in the URL: URLs end up in proxy logs.
+			const ws = new WebSocket(this.config.host);
+			this.ws = ws;
+			// A socket replaced by a newer one must not touch the state of the current connection.
+			const current = () => this.ws === ws || this.ws === undefined;
+			ws.onopen = (e) => current() && this.handleOpen(e);
+			ws.onclose = (e) => current() && this.handleClose(e);
+			ws.onerror = (e) => current() && this.handleError(e);
+			ws.onmessage = (e) => this.ws === ws && this.handleMessage(e);
 		}catch(e) {
 			console.warn(e);
-			this.handleError(new Event('Socket exception'));
-			this.handleClose(new CloseEvent(String(e)));
+			// Event and CloseEvent constructors are missing in React Native.
+			this.handleError({ type: 'error', message: String(e) } as unknown as Event);
+			this.handleClose({ type: 'close', code: 1006, reason: String(e), wasClean: false } as unknown as CloseEvent);
 		}
-		
+
 		return this;
 	}
 
@@ -86,10 +103,17 @@ abstract class Core {
 		if (this.config.debug) {
 			console.log('ws_disconnect');
 		}
-		if (this.status) {
-			this.ws?.close();
-		}
+		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+		this.reconnectTimer = undefined;
+		this.reconnectCount = 0;
+		this.queue = [];
+		this._ready = false;
+		const ws = this.ws;
+		// Cleared first: the close event must not start a reconnect.
 		this.ws = undefined;
+		if (ws && ws.readyState !== ws.CLOSED && ws.readyState !== ws.CLOSING) {
+			ws.close();
+		}
 	}
 
 	protected isJson(str: string) {
@@ -107,16 +131,16 @@ abstract class Core {
 		}
 		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = setTimeout(() => {
+			this.reconnectTimer = undefined;
 			if (
 				typeof this.config.reconnect === 'undefined' ||
 				this.reconnectCount >= this.config.reconnect ||
 				typeof this.ws === 'undefined' ||
 				this.status ||
-				this.ws?.readyState === this.ws.CONNECTING
+				this.ws.readyState === this.ws.CONNECTING
 			) return;
 			++this.reconnectCount;
 			this.connect();
-			this.tryReconnect();
 		}, this.config.reconnectDelay ?? 1000);
 	}
 
@@ -124,6 +148,7 @@ abstract class Core {
 		if (this.config.debug) {
 			console.log('ws_open', e);
 		}
+		this.ws?.send(JSON.stringify({ token: this.config.token }));
 		this.events.emit("open", e);
 	}
 
@@ -131,6 +156,7 @@ abstract class Core {
 		if (this.config.debug) {
 			console.log('ws_close', e);
 		}
+		this._ready = false;
 		this.events.emit("close", e);
 		this.tryReconnect();
 	}
@@ -147,7 +173,7 @@ abstract class Core {
 			if (typeof this.config.reviver === 'function') {
 				return JSON.parse(str, this.config.reviver);
 			}
-	
+
 			if (this.config.dataReviver) {
 				const replace = this.config.dataReviver;
 				return JSON.parse(str, (key, value) => {
@@ -161,7 +187,7 @@ abstract class Core {
 				});
 			}
 		}
-		
+
 		return JSON.parse(str);
 	}
 
@@ -169,20 +195,39 @@ abstract class Core {
 		if (this.config.debug) {
 			console.log('ws_message', e.data);
 		}
-		if (this.isJson(e.data)) {
-			const json = this.jsonParse(e.data);
-			if (json.socket_id) {
-				this._socketId = json.socket_id;
-				this.events.emit('ready', true);
-				return;
-			}
-			this.emitListener(json.channel, json.message);
-			this.events.emit(`${json.channel}:${json.event}`, json.message);
+		let json: any;
+		try {
+			json = this.jsonParse(e.data);
+		}catch(err) {
+			return;
 		}
+		if (!json || typeof json !== 'object') return;
+
+		if (json.socket_id) {
+			this._socketId = json.socket_id;
+			this._ready = true;
+			this.reconnectCount = 0;
+			this.events.emit('ready', true);
+			this.flushQueue();
+			return;
+		}
+		if (json.type === 'error') {
+			if (this.config.debug) {
+				console.warn('ws_server_error', json.channel, json.message);
+			}
+			if (json.channel) {
+				this.events.emit(`${json.channel}:__ERROR`, { channel: json.channel, message: json.message });
+			}else{
+				this.events.emit('error', { type: 'error', message: json.message } as unknown as Event);
+			}
+			return;
+		}
+		this.emitListener(json.event, json.channel);
+		this.events.emit(`${json.channel}:${json.event}`, json.message);
 	}
 
 	private emitListener(method: TListenerEvents, channel: string): void {
-		if (ListenerEvents.includes(method)) {	
+		if (ListenerEvents.includes(method)) {
 			this.events.emit(`${method}:${channel}`, {
 				channel
 			});
@@ -195,7 +240,12 @@ abstract class Core {
 
 	public get status(): boolean {
 		if (!this.ws) return false;
-		return this.ws?.readyState === this.ws?.OPEN;
+		return this.ws.readyState === this.ws.OPEN;
+	}
+
+	/** The socket is open and the server identified its user. */
+	public get ready(): boolean {
+		return this.status && this._ready;
 	}
 
 	private _send<T>(message: TMessage<T>) {
@@ -203,16 +253,24 @@ abstract class Core {
 		this.ws.send(JSON.stringify(message));
 	}
 
+	private flushQueue() {
+		const queue = this.queue;
+		this.queue = [];
+		queue.forEach((message) => this._send(message));
+	}
+
+	/** Opens the socket if there is none, as sending a message always did. */
+	protected ensureConnected() {
+		if (!this.ws || this.ws.readyState === this.ws.CLOSED || this.ws.readyState === this.ws.CLOSING) this.connect();
+	}
+
 	protected send<T>(message: TMessage<T>) {
-		if (this.status) {
+		if (this.ready) {
 			this._send(message);
-		}else{
-			if (this.ws?.readyState !== this.ws?.CONNECTING) this.connect();
-			const event = this.events.addListener('open',() => {
-				this._send(message);
-				event.remove();
-			});
+			return;
 		}
+		this.queue.push(message);
+		this.ensureConnected();
 	}
 }
 

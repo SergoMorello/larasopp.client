@@ -54,6 +54,14 @@ export type THereCallback<T extends TUser = TUser> = (users: T[]) => void;
 
 export type TListenCallback<T = unknown> = (data: T) => void;
 
+/** The server refused the subscription, revoked the access or dropped an event sent to the channel. */
+export type TChannelError = {
+	channel: string;
+	message: string;
+};
+
+export type TErrorCallback = (error: TChannelError) => void;
+
 export type TJoiningCallback<T extends TUser = TUser> = (data: TJoinData<T>) => void;
 
 export type TLeavingCallback<T extends TUser = TUser> = (data: TLeaveData<T>) => void;

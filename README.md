@@ -121,6 +121,21 @@ larasopp.setToken('new-token');
 
 ### Channels
 
+#### Channel types
+
+The type of a channel is part of its name, as in Laravel Echo:
+
+| Name | Who can subscribe | Members list (`here`/`joining`/`leaving`) |
+|------|-------------------|-------------------------------------------|
+| `chat` | anyone with a valid token | no |
+| `private-chat` | users allowed by `routes/channels.php` | no |
+| `presence-chat` | users allowed by `routes/channels.php` | yes |
+
+The server asks Laravel at the moment of subscribing (`/broadcasting/auth`), without the prefix:
+`Broadcast::channel('chat', ...)` guards both `private-chat` and `presence-chat`. A refused subscription
+is reported to [`error()`](#errorcallback-this). Laravel's `new PrivateChannel('chat')` is delivered to `private-chat`,
+`new Channel('chat')` to `chat`: they are different channels.
+
 #### `subscribe<K>(channel: K): Listener`
 
 Subscribe to a channel. Returns a `Listener` instance for the channel.
@@ -130,12 +145,13 @@ Subscribe to a channel. Returns a `Listener` instance for the channel.
 const listener = larasopp.subscribe('chat');
 ```
 
-#### `unsubscribe<K>(channel: K)`
+#### `unsubscribe<K>(channel: K, listener?: Listener)`
 
-Unsubscribe from a channel.
+Unsubscribe from a channel. Without `listener` every listener of the channel is removed. With `listener` only that one is removed, and the channel is left when it was the last one.
 
 ```typescript
 larasopp.unsubscribe('chat');
+larasopp.unsubscribe('chat', listener);
 ```
 
 #### `countListeners<K>(channel: K): number`
@@ -167,9 +183,14 @@ listener.listen('typing', (data) => {
 }, true);
 ```
 
-#### `trigger<K, E>(channel: K, event: E, message, permission?, waitSubscribe?): void`
+#### `trigger<K, E>(channel: K, event: E, message, permission?): void`
 
-Trigger an event on a channel.
+Trigger an event on a channel the socket is subscribed to.
+
+**Events sent to other clients must start with `client-`** (`'public'` and `'protected'`), as Laravel Echo's whisper.
+Other names belong to Laravel: the server drops them and reports it to `error()`, so a client cannot fake
+an event of the backend. With `'private'` the event goes to Laravel only and any name is allowed
+(names starting with `__` are reserved).
 
 **Permission Levels:**
 
@@ -182,48 +203,44 @@ Trigger an event on a channel.
 // and that the message matches the event type
 
 // Public: sent to all subscribers and API
-larasopp.trigger('chat', 'message', {
+larasopp.trigger('chat', 'client-message', {
   text: 'Hello World',
   author: 'John Doe',
   timestamp: Date.now()
 }, 'public');
 
-// Protected: sent to subscribers only, not to API
-larasopp.trigger('chat', 'message', {
-  text: 'User message',
-  author: 'Jane Doe',
-  timestamp: Date.now()
+// Protected: sent to the other subscribers only, not to API
+larasopp.trigger('chat', 'client-typing', {
+  user: 'Jane Doe'
 }, 'protected');
 
-// Private: sent to API only, not to subscribers
-larasopp.trigger('chat', 'message', {
-  text: 'Admin notification',
-  author: 'System',
-  timestamp: Date.now()
-}, 'private', true); // waitSubscribe: true waits for subscription
+// Private: sent to API only, any event name
+larasopp.trigger('chat', 'App\\Events\\MessageRead', {
+  message_id: 15
+}, 'private');
 ```
 
 ### Event Permissions
 
 When triggering events, you can specify one of three permission levels:
 
-| Permission | Channel Subscribers | API Application | Use Case |
-|------------|---------------------|-----------------|----------|
-| `'public'` | ✅ Yes | ✅ Yes | Broadcast to everyone including server-side processing |
-| `'protected'` | ✅ Yes | ❌ No | Client-to-client communication without server handling |
-| `'private'` | ❌ No | ✅ Yes | Server-side only events (notifications, admin actions) |
+| Permission | Channel Subscribers | API Application | Event name | Use Case |
+|------------|---------------------|-----------------|------------|----------|
+| `'public'` | ✅ Yes, sender too | ✅ Yes | `client-…` | Broadcast to everyone including server-side processing |
+| `'protected'` | ✅ Yes, others only | ❌ No | `client-…` | Client-to-client communication without server handling |
+| `'private'` | ❌ No | ✅ Yes | any | Server-side only events (notifications, admin actions) |
 
 **Examples:**
 
 ```typescript
 // Public: Broadcast message to all users and process on server
-larasopp.trigger('chat', 'message', {
+larasopp.trigger('chat', 'client-message', {
   text: 'Hello everyone!',
   author: 'John'
 }, 'public');
 
 // Protected: Send to users but don't trigger server-side handlers
-larasopp.trigger('chat', 'typing', {
+larasopp.trigger('chat', 'client-typing', {
   user: 'John'
 }, 'protected');
 
@@ -236,9 +253,21 @@ larasopp.trigger('notifications', 'alert', {
 
 ### Presence Channels
 
+Members are sent on `presence-…` channels only. What the others see of a user is what the channel's callback in
+`routes/channels.php` returns, so return only the fields they need:
+
+```php
+Broadcast::channel('room.{id}', fn ($user, $id) => $user->canJoinRoom($id)
+    ? ['id' => $user->id, 'name' => $user->name]
+    : false);
+```
+
+A user is one member however many sockets (tabs, devices) it has: `joining` fires with its first socket,
+`leaving` with its last.
+
 #### `here(callback, withCache?: boolean): this`
 
-Get list of users currently in the channel.
+Get list of the other users currently in the channel.
 
 ```typescript
 listener.here((users) => {
@@ -317,6 +346,19 @@ larasopp.addListener('error', (error) => {
 
 ### Listener Management
 
+#### `error(callback): this`
+
+Errors of the channel: the subscription was denied, the access was revoked (the server checks it again
+periodically and when the token changes) or an event sent to the channel was dropped.
+
+```typescript
+larasopp.subscribe('private-orders')
+  .listen('App\\Events\\OrderShipped', (order) => {})
+  .error(({ channel, message }) => {
+    // message: 'subscription denied' | 'subscription failed, try again' | 'access revoked' | ...
+  });
+```
+
 #### `remove()`
 
 Remove all event listeners from a channel subscription.
@@ -331,7 +373,7 @@ listener.remove();
 
 #### `unsubscribe()`
 
-Unsubscribe from the channel and remove all listeners.
+Remove this listener's handlers. The channel is left only when no other listener of it remains.
 
 ```typescript
 listener.unsubscribe();
@@ -344,9 +386,9 @@ import Larasopp from 'larasopp';
 
 // Define types
 type AppChannels = {
-  chat: {
-    message: { text: string; author: string };
-    typing: { user: string };
+  'presence-chat': {
+    'App\\Events\\MessageSent': { text: string; author: string };
+    'client-typing': { user: string };
   };
   notifications: {
     alert: { title: string; body: string };
@@ -376,15 +418,15 @@ larasopp.addListener('open', () => {
 });
 
 // Subscribe to channel
-const chatListener = larasopp.subscribe('chat');
+const chatListener = larasopp.subscribe('presence-chat');
 
 // Listen to events with full type safety
-chatListener.listen('message', (data) => {
+chatListener.listen('App\\Events\\MessageSent', (data) => {
   // TypeScript knows data structure
   console.log(`${data.author}: ${data.text}`);
 });
 
-chatListener.listen('typing', (data) => {
+chatListener.listen('client-typing', (data) => {
   console.log(`${data.user} is typing...`);
 });
 
@@ -401,11 +443,14 @@ chatListener.leaving((user) => {
   console.log(`${user.name} left`);
 });
 
-// Trigger events
-larasopp.trigger('chat', 'message', {
-  text: 'Hello!',
-  author: 'John'
-}, 'public');
+chatListener.error(({ message }) => {
+  console.warn('chat:', message);
+});
+
+// Tell the others
+larasopp.trigger('presence-chat', 'client-typing', {
+  user: 'John'
+}, 'protected');
 
 // Get current user
 larasopp.user((user) => {
@@ -413,10 +458,27 @@ larasopp.user((user) => {
 });
 
 // Cleanup
-chatListener.remove();
-larasopp.unsubscribe('chat');
+chatListener.unsubscribe();
 larasopp.disconnect();
 ```
+
+## Migrating from 1.x
+
+All three packages share the version: the client 2.x works with larasopp-server 2.x and larasopp/larasopp 2.x. The protocol changed for security:
+
+- **The token is sent in the first message**, not in the URL (URLs end up in proxy logs). Nothing to change in the
+  app; a 2.x client cannot connect to an older server.
+- **Private and presence channels are named with their prefix.** `subscribe('user-notifications-5')` becomes
+  `subscribe('private-user-notifications-5')` when Laravel broadcasts to `new PrivateChannel('user-notifications-5')`.
+  Before, a channel became private only once Laravel broadcast to it, and anyone could subscribe until then.
+  Make the backend use one type per channel: the same name with `Channel` and `PrivateChannel` is now two channels.
+- **`here`/`joining`/`leaving` work on `presence-…` channels only**, with the data the channel callback returns
+  instead of the whole user model.
+- **Events sent to other clients must start with `client-`.** An event named after a Laravel event and sent with
+  `'public'` (e.g. `trigger('chat', 'App\\Events\\MessageRead', …)`) is dropped: send it with `'private'`
+  and let Laravel broadcast it, or rename it `client-…`.
+- **`waitSubscribe`** (5th argument of `trigger`) is ignored: messages are always sent after the socket's subscriptions.
+- **Access is checked again** every few minutes and on `setToken()`: listen to `error()` for `'access revoked'`.
 
 ## Type Safety Benefits
 
@@ -427,6 +489,15 @@ With TypeScript support, you get:
 - ✅ **Type inference** - Automatic type detection for callbacks
 - ✅ **Refactoring safety** - Rename channels/events with confidence
 - ✅ **Documentation** - Types serve as inline documentation
+
+## Testing
+
+```bash
+npm test
+```
+
+Unit tests with vitest and a fake `WebSocket` (`tests/FakeWebSocket.ts`): the token handshake, the queue until
+`ready`, reconnecting, listeners, errors and presence.
 
 ## License
 

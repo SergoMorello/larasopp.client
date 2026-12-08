@@ -169,6 +169,54 @@ describe('reconnecting', () => {
 		expect(FakeWebSocket.last.messages).toEqual([]);
 	});
 
+	it('emits reconnect once the socket is ready again after losing the connection', () => {
+		const client = create({ reconnect: 3, reconnectDelay: 100 });
+		const reconnect = vi.fn();
+		client.addListener('reconnect', reconnect);
+		client.connect();
+		FakeWebSocket.last.identify();
+		expect(reconnect).not.toHaveBeenCalled();
+
+		FakeWebSocket.last.drop();
+		vi.advanceTimersByTime(100);
+		FakeWebSocket.last.drop();
+		vi.advanceTimersByTime(100);
+		expect(reconnect).not.toHaveBeenCalled();
+
+		FakeWebSocket.last.identify('socket-2');
+		expect(reconnect).toHaveBeenCalledOnce();
+		expect(FakeWebSocket.last.messages).toEqual([]);
+	});
+
+	it('emits reconnect after the channels are subscribed again', () => {
+		const client = create({ reconnect: 3, reconnectDelay: 100 });
+		client.subscribe('news');
+		client.connect();
+		FakeWebSocket.last.identify();
+		FakeWebSocket.last.drop();
+		vi.advanceTimersByTime(100);
+
+		const sent: unknown[] = [];
+		client.addListener('reconnect', () => sent.push(...FakeWebSocket.last.messages));
+		FakeWebSocket.last.identify('socket-2');
+		expect(sent).toEqual([{ subscribe: 'news', access: 'public' }]);
+	});
+
+	it('does not emit reconnect for a new token or after disconnect()', () => {
+		const client = create({ reconnect: 3, reconnectDelay: 100 });
+		const reconnect = vi.fn();
+		client.addListener('reconnect', reconnect);
+		client.connect();
+		FakeWebSocket.last.identify();
+		client.setToken('token-new');
+		FakeWebSocket.last.receive({ socket_id: 'socket-1' });
+
+		client.disconnect();
+		client.connect();
+		FakeWebSocket.last.identify('socket-2');
+		expect(reconnect).not.toHaveBeenCalled();
+	});
+
 	it('ignores the events of a socket replaced by a newer one', () => {
 		const client = create({ reconnect: 5 });
 		const close = vi.fn();

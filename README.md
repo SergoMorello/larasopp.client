@@ -388,7 +388,10 @@ larasopp.userRefresh((user) => {
 
 #### `addListener(event, callback): EventListener | undefined`
 
-Listen to socket-level events: `'open'`, `'close'`, `'error'`.
+Listen to socket-level events: `'open'`, `'close'`, `'error'`, `'ready'` and `'reconnect'`.
+
+- `'ready'`: the server identified the socket by its token, on every connection.
+- `'reconnect'`: the socket is ready again after its connection was lost. The channels are already subscribed again, but the events sent while it was offline are lost: reload what they change. It is not emitted on the first connection, on a new token or after `disconnect()`.
 
 ```typescript
 larasopp.addListener('open', () => {
@@ -401,6 +404,10 @@ larasopp.addListener('close', () => {
 
 larasopp.addListener('error', (error) => {
   console.error('WebSocket error:', error);
+});
+
+larasopp.addListener('reconnect', () => {
+  reloadMessages();
 });
 ```
 

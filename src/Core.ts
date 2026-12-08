@@ -12,6 +12,8 @@ abstract class Core {
 	private ws?: WebSocket;
 	private _socketId?: string;
 	private _ready: boolean;
+	/** The connection of a ready socket was lost: on the next "ready" events may have been missed. */
+	private lost: boolean;
 	private config: IConfig;
 	private reconnectCount: number;
 	private reconnectTimer?: ReturnType<typeof setTimeout>;
@@ -22,6 +24,7 @@ abstract class Core {
 		this.events = new EventEmitter;
 		this.reconnectCount = 0;
 		this._ready = false;
+		this.lost = false;
 		this.queue = [];
 		this.config = config;
 
@@ -109,6 +112,7 @@ abstract class Core {
 		this.reconnectCount = 0;
 		this.queue = [];
 		this._ready = false;
+		this.lost = false;
 		const ws = this.ws;
 		// Cleared first: the close event must not start a reconnect.
 		this.ws = undefined;
@@ -157,6 +161,7 @@ abstract class Core {
 		if (this.config.debug) {
 			console.log('ws_close', e);
 		}
+		if (this._ready) this.lost = true;
 		this._ready = false;
 		this.events.emit("close", e);
 		this.tryReconnect();
@@ -189,8 +194,12 @@ abstract class Core {
 			this._socketId = json.socket_id;
 			this._ready = true;
 			this.reconnectCount = 0;
+			const reconnected = this.lost;
+			this.lost = false;
 			this.events.emit('ready', true);
 			this.flushQueue();
+			// After "ready": the channels are subscribed again, so what the listeners reload stays current.
+			if (reconnected) this.events.emit('reconnect', true);
 			return;
 		}
 		// Channel messages carry their access modifier; those of the server itself (__SYSTEM) do not.

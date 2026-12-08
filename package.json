@@ -2,8 +2,22 @@
   "name": "larasopp",
   "version": "3.0.1",
   "description": "Websocket client for laravel",
-  "main": "lib/index.js",
-  "types": "lib/index.d.ts",
+  "main": "./lib/index.js",
+  "module": "./lib/index.mjs",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./lib/index.d.mts",
+        "default": "./lib/index.mjs"
+      },
+      "require": {
+        "types": "./lib/index.d.ts",
+        "default": "./lib/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "test": "vitest run",
     "build": "tsup",
@@ -59,6 +73,5 @@
     "data-reviver": "^0.0.1",
     "easy-event-emitter": "^1.2.3"
   },
-  "module": "lib/index.mjs",
   "sideEffects": false
 }

@@ -1,6 +1,6 @@
 {
   "name": "larasopp",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Websocket client for laravel",
   "main": "./lib/index.js",
   "module": "./lib/index.mjs",

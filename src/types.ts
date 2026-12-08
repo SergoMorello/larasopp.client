@@ -10,16 +10,24 @@ export type TListenerEvents = typeof ListenerEvents[number];
 
 export type TListenerCallback = (data:{channel: string}) => void;
 
+/** Who receives an event sent with trigger(): see the README. */
 export type TPermissions = 'public' | 'protected' | 'private';
+
+/**
+ * Who may subscribe to a channel, given apart from its name: anyone ("public"), the users Laravel allows ("private"),
+ * the same with a members list ("presence"). The same name with two access modifiers is two channels.
+ */
+export type TChannelAccess = 'public' | 'private' | 'presence';
 
 export type TMessage<T> = {
 	subscribe?: string;
 	unsubscribe?: string;
 	channel?: string;
+	access?: TChannelAccess;
 	event?: string;
 	token?: string;
 	message?: T;
-	type?: TPermissions;
+	permission?: TPermissions;
 	me?: true | 'refresh';
 };
 
@@ -42,8 +50,10 @@ export type TUser = {
 	[key: string]: unknown;
 };
 
-export type TChannels<TChannelsEvents = Record<string, Record<string, unknown>>, TUserType extends TUser = TUser> = {
-	[K in keyof TChannelsEvents]?: Listener<TChannelsEvents[K], TUserType>[];
+export type TChannelEntry<TUserType extends TUser = TUser> = {
+	name: string;
+	access: TChannelAccess;
+	listeners: Listener<any, TUserType>[];
 };
 
 export type TJoinData<T extends TUser = TUser> = T;
@@ -57,6 +67,7 @@ export type TListenCallback<T = unknown> = (data: T) => void;
 /** The server refused the subscription, revoked the access or dropped an event sent to the channel. */
 export type TChannelError = {
 	channel: string;
+	access: TChannelAccess;
 	message: string;
 };
 

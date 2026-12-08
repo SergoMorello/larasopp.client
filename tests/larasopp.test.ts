@@ -4,8 +4,8 @@ import { FakeWebSocket } from "./FakeWebSocket";
 
 type TChannels = {
 	news: { Posted: { title: string } };
-	'private-orders.5': { OrderShipped: { id: number }; 'client-note': { text: string } };
-	'presence-room.1': { 'client-typing': { user: string } };
+	'orders.5': { OrderShipped: { id: number }; 'client-note': { text: string } };
+	'room.1': { 'client-typing': { user: string } };
 };
 type TUser = { id: number; name: string };
 
@@ -83,8 +83,8 @@ describe('connecting', () => {
 describe('sending', () => {
 	it('keeps messages until the socket is ready, subscriptions first', () => {
 		const client = create();
-		client.subscribe('private-orders.5');
-		client.trigger('private-orders.5', 'client-note', { text: 'hi' }, 'protected');
+		client.subscribe('orders.5', 'private');
+		client.trigger('orders.5', 'client-note', { text: 'hi' }, 'protected', 'private');
 
 		const ws = FakeWebSocket.last;
 		ws.open();
@@ -92,8 +92,8 @@ describe('sending', () => {
 
 		ws.receive({ socket_id: 's' });
 		expect(ws.messages).toEqual([
-			{ subscribe: 'private-orders.5' },
-			{ channel: 'private-orders.5', event: 'client-note', message: { text: 'hi' }, type: 'protected' },
+			{ subscribe: 'orders.5', access: 'private' },
+			{ channel: 'orders.5', access: 'private', event: 'client-note', message: { text: 'hi' }, permission: 'protected' },
 		]);
 	});
 
@@ -107,7 +107,7 @@ describe('sending', () => {
 		vi.advanceTimersByTime(100);
 		expect(FakeWebSocket.instances).toHaveLength(2);
 		FakeWebSocket.last.identify('socket-2');
-		expect(FakeWebSocket.last.messages).toEqual([{ subscribe: 'news' }]);
+		expect(FakeWebSocket.last.messages).toEqual([{ subscribe: 'news', access: 'public' }]);
 	});
 
 	it('warns about events for other clients without the client- prefix', () => {
@@ -118,7 +118,7 @@ describe('sending', () => {
 
 		warn.mockClear();
 		client.trigger('news', 'Posted', { title: 'x' }, 'private');
-		client.trigger('private-orders.5', 'client-note', { text: 'x' }, 'protected');
+		client.trigger('orders.5', 'client-note', { text: 'x' }, 'protected', 'private');
 		expect(warn).not.toHaveBeenCalled();
 	});
 });
@@ -191,12 +191,13 @@ describe('listening', () => {
 	it('hands the events of the channel to listen()', () => {
 		const client = create();
 		const shipped = vi.fn();
-		client.subscribe('private-orders.5').listen('OrderShipped', shipped);
+		client.subscribe('orders.5', 'private').listen('OrderShipped', shipped);
 		client.connect();
 		FakeWebSocket.last.identify();
 
-		FakeWebSocket.last.receive({ channel: 'private-orders.5', event: 'OrderShipped', message: { id: 5 } });
-		FakeWebSocket.last.receive({ channel: 'news', event: 'OrderShipped', message: { id: 6 } });
+		FakeWebSocket.last.receive({ channel: 'orders.5', access: 'private', event: 'OrderShipped', message: { id: 5 } });
+		FakeWebSocket.last.receive({ channel: 'orders.5', access: 'public', event: 'OrderShipped', message: { id: 6 } });
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'OrderShipped', message: { id: 7 } });
 		expect(shipped).toHaveBeenCalledExactlyOnceWith({ id: 5 });
 	});
 
@@ -206,7 +207,7 @@ describe('listening', () => {
 		const listener = client.subscribe('news').listen('Posted', first, true);
 		client.connect();
 		FakeWebSocket.last.identify();
-		FakeWebSocket.last.receive({ channel: 'news', event: 'Posted', message: { title: 'a' } });
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'Posted', message: { title: 'a' } });
 
 		const late = vi.fn();
 		listener.listen('Posted', late, true);
@@ -219,7 +220,7 @@ describe('listening', () => {
 		client.subscribe('news').listen('Posted', posted);
 		client.connect();
 		FakeWebSocket.last.identify();
-		FakeWebSocket.last.receive({ channel: 'news', event: 'Posted', message: { price: 2 } });
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'Posted', message: { price: 2 } });
 		expect(posted).toHaveBeenCalledWith({ price: 200 });
 	});
 
@@ -227,13 +228,13 @@ describe('listening', () => {
 		const client = create();
 		const error = vi.fn();
 		const other = vi.fn();
-		client.subscribe('private-orders.5').error(error);
-		client.subscribe('news').error(other);
+		client.subscribe('orders.5', 'private').error(error);
+		client.subscribe('orders.5').error(other);
 		client.connect();
 		FakeWebSocket.last.identify();
 
-		FakeWebSocket.last.receive({ type: 'error', channel: 'private-orders.5', message: 'access revoked' });
-		expect(error).toHaveBeenCalledWith({ channel: 'private-orders.5', message: 'access revoked' });
+		FakeWebSocket.last.receive({ type: 'error', channel: 'orders.5', access: 'private', message: 'access revoked' });
+		expect(error).toHaveBeenCalledWith({ channel: 'orders.5', access: 'private', message: 'access revoked' });
 		expect(other).not.toHaveBeenCalled();
 	});
 
@@ -270,10 +271,10 @@ describe('unsubscribing', () => {
 		FakeWebSocket.last.identify();
 
 		first.unsubscribe();
-		expect(FakeWebSocket.last.messages).not.toContainEqual({ unsubscribe: 'news' });
+		expect(FakeWebSocket.last.messages).not.toContainEqual({ unsubscribe: 'news', access: 'public' });
 		expect(client.countListeners('news')).toBe(1);
 
-		FakeWebSocket.last.receive({ channel: 'news', event: 'Posted', message: { title: 'a' } });
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'Posted', message: { title: 'a' } });
 		expect(kept).toHaveBeenCalledOnce();
 	});
 
@@ -284,7 +285,7 @@ describe('unsubscribing', () => {
 		FakeWebSocket.last.identify();
 
 		listener.unsubscribe();
-		expect(FakeWebSocket.last.messages.at(-1)).toEqual({ unsubscribe: 'news' });
+		expect(FakeWebSocket.last.messages.at(-1)).toEqual({ unsubscribe: 'news', access: 'public' });
 		expect(client.countListeners('news')).toBe(-1);
 	});
 
@@ -297,8 +298,34 @@ describe('unsubscribing', () => {
 		FakeWebSocket.last.identify();
 
 		client.unsubscribe('news');
-		FakeWebSocket.last.receive({ channel: 'news', event: 'Posted', message: { title: 'a' } });
+		FakeWebSocket.last.receive({ channel: 'news', access: 'public', event: 'Posted', message: { title: 'a' } });
 		expect(posted).not.toHaveBeenCalled();
+	});
+});
+
+describe('channels of the same name', () => {
+	it('subscribes to a public and a private channel of the same name apart, and leaves them apart', () => {
+		const client = create();
+		const pub = vi.fn();
+		const priv = vi.fn();
+		client.subscribe('orders.5').listen('OrderShipped', pub);
+		const privateListener = client.subscribe('orders.5', 'private').listen('OrderShipped', priv);
+		client.connect();
+		const ws = FakeWebSocket.last;
+		ws.identify();
+		expect(ws.messages).toEqual([
+			{ subscribe: 'orders.5', access: 'public' },
+			{ subscribe: 'orders.5', access: 'private' },
+		]);
+
+		ws.receive({ channel: 'orders.5', access: 'private', event: 'OrderShipped', message: { id: 5 } });
+		expect(priv).toHaveBeenCalledOnce();
+		expect(pub).not.toHaveBeenCalled();
+
+		privateListener.unsubscribe();
+		expect(ws.messages.at(-1)).toEqual({ unsubscribe: 'orders.5', access: 'private' });
+		expect(client.countListeners('orders.5', 'private')).toBe(-1);
+		expect(client.countListeners('orders.5')).toBe(1);
 	});
 });
 
@@ -306,26 +333,26 @@ describe('presence', () => {
 	it('keeps here() up to date with joins and leaves', () => {
 		const client = create();
 		const here = vi.fn();
-		client.subscribe('presence-room.1').here(here);
+		client.subscribe('room.1', 'presence').here(here);
 		client.connect();
 		const ws = FakeWebSocket.last;
 		ws.identify();
 
-		ws.receive({ channel: 'presence-room.1', event: '__HERE', message: [{ id: 2, name: 'Bob' }] });
-		ws.receive({ channel: 'presence-room.1', event: '__JOIN', message: { id: 3, name: 'Cid' } });
-		ws.receive({ channel: 'presence-room.1', event: '__LEAVE', message: { id: 2, name: 'Bob' } });
+		ws.receive({ channel: 'room.1', access: 'presence', event: '__HERE', message: [{ id: 2, name: 'Bob' }] });
+		ws.receive({ channel: 'room.1', access: 'presence', event: '__JOIN', message: { id: 3, name: 'Cid' } });
+		ws.receive({ channel: 'room.1', access: 'presence', event: '__LEAVE', message: { id: 2, name: 'Bob' } });
 
 		expect(here.mock.calls.map(([users]) => users.map((u: TUser) => u.id))).toEqual([[2], [2, 3], [3]]);
 	});
 
 	it('gives a late here() the current members, not the first list', () => {
 		const client = create();
-		const listener = client.subscribe('presence-room.1');
+		const listener = client.subscribe('room.1', 'presence');
 		client.connect();
 		const ws = FakeWebSocket.last;
 		ws.identify();
-		ws.receive({ channel: 'presence-room.1', event: '__HERE', message: [{ id: 2, name: 'Bob' }] });
-		ws.receive({ channel: 'presence-room.1', event: '__JOIN', message: { id: 3, name: 'Cid' } });
+		ws.receive({ channel: 'room.1', access: 'presence', event: '__HERE', message: [{ id: 2, name: 'Bob' }] });
+		ws.receive({ channel: 'room.1', access: 'presence', event: '__JOIN', message: { id: 3, name: 'Cid' } });
 
 		const here = vi.fn();
 		listener.here(here);

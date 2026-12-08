@@ -121,45 +121,48 @@ larasopp.setToken('new-token');
 
 ### Channels
 
-#### Channel types
+#### Access modifiers
 
-The type of a channel is part of its name, as in Laravel Echo:
+A channel is a name and, apart, an access modifier (`TChannelAccess`):
 
-| Name | Who can subscribe | Members list (`here`/`joining`/`leaving`) |
-|------|-------------------|-------------------------------------------|
-| `chat` | anyone with a valid token | no |
-| `private-chat` | users allowed by `routes/channels.php` | no |
-| `presence-chat` | users allowed by `routes/channels.php` | yes |
+| Access | Who can subscribe | Members list (`here`/`joining`/`leaving`) | Laravel |
+|--------|-------------------|-------------------------------------------|---------|
+| `'public'` (default) | anyone with a valid token | no | `new Channel('chat')` |
+| `'private'` | users allowed by `routes/channels.php` | no | `new PrivateChannel('chat')` |
+| `'presence'` | users allowed by `routes/channels.php` | yes | `new PresenceChannel('chat')` |
 
-The server asks Laravel at the moment of subscribing (`/broadcasting/auth`), without the prefix:
-`Broadcast::channel('chat', ...)` guards both `private-chat` and `presence-chat`. A refused subscription
-is reported to [`error()`](#errorcallback-this). Laravel's `new PrivateChannel('chat')` is delivered to `private-chat`,
-`new Channel('chat')` to `chat`: they are different channels.
+The server asks Laravel at the moment of subscribing (`/broadcasting/auth`): `Broadcast::channel('chat', ...)`
+guards both the private and the presence channel `chat`. A refused subscription is reported to
+[`error()`](#errorcallback-this). The same name with two access modifiers is two channels: `new Channel('chat')`
+never reaches `subscribe('chat', 'private')`.
 
-#### `subscribe<K>(channel: K): Listener`
+#### `subscribe<K>(channel: K, access?: TChannelAccess): Listener`
 
 Subscribe to a channel. Returns a `Listener` instance for the channel.
 
 ```typescript
 // TypeScript will enforce that 'chat' exists in ChannelsEvents
-const listener = larasopp.subscribe('chat');
+const listener = larasopp.subscribe('chat');                   // public
+const orders = larasopp.subscribe('orders.5', 'private');
+const room = larasopp.subscribe('room.1', 'presence');
 ```
 
-#### `unsubscribe<K>(channel: K, listener?: Listener)`
+#### `unsubscribe<K>(channel: K, access?: TChannelAccess, listener?: Listener)`
 
 Unsubscribe from a channel. Without `listener` every listener of the channel is removed. With `listener` only that one is removed, and the channel is left when it was the last one.
 
 ```typescript
 larasopp.unsubscribe('chat');
-larasopp.unsubscribe('chat', listener);
+larasopp.unsubscribe('orders.5', 'private');
+larasopp.unsubscribe('orders.5', 'private', orders);
 ```
 
-#### `countListeners<K>(channel: K): number`
+#### `countListeners<K>(channel: K, access?: TChannelAccess): number`
 
-Get the number of listeners for a channel.
+Get the number of listeners for a channel, `-1` when it is not subscribed.
 
 ```typescript
-const count = larasopp.countListeners('chat');
+const count = larasopp.countListeners('orders.5', 'private');
 ```
 
 ### Events
@@ -183,9 +186,10 @@ listener.listen('typing', (data) => {
 }, true);
 ```
 
-#### `trigger<K, E>(channel: K, event: E, message, permission?): void`
+#### `trigger<K, E>(channel: K, event: E, message, permission?, access?): void`
 
-Trigger an event on a channel the socket is subscribed to.
+Trigger an event on a channel the socket is subscribed to. `permission` says who gets it (`'public'` by default),
+`access` which channel of that name (`'public'` by default).
 
 **Events sent to other clients must start with `client-`** (`'public'` and `'protected'`), as Laravel Echo's whisper.
 Other names belong to Laravel: the server drops them and reports it to `error()`, so a client cannot fake
@@ -218,6 +222,9 @@ larasopp.trigger('chat', 'client-typing', {
 larasopp.trigger('chat', 'App\\Events\\MessageRead', {
   message_id: 15
 }, 'private');
+
+// On a private channel: the access modifier comes last
+larasopp.trigger('orders.5', 'client-note', { text: 'hi' }, 'protected', 'private');
 ```
 
 ### Event Permissions
@@ -253,7 +260,7 @@ larasopp.trigger('notifications', 'alert', {
 
 ### Presence Channels
 
-Members are sent on `presence-…` channels only. What the others see of a user is what the channel's callback in
+Members are sent on `'presence'` channels only. What the others see of a user is what the channel's callback in
 `routes/channels.php` returns, so return only the fields they need:
 
 ```php
@@ -352,9 +359,9 @@ Errors of the channel: the subscription was denied, the access was revoked (the 
 periodically and when the token changes) or an event sent to the channel was dropped.
 
 ```typescript
-larasopp.subscribe('private-orders')
+larasopp.subscribe('orders', 'private')
   .listen('App\\Events\\OrderShipped', (order) => {})
-  .error(({ channel, message }) => {
+  .error(({ channel, access, message }) => {
     // message: 'subscription denied' | 'subscription failed, try again' | 'access revoked' | ...
   });
 ```
@@ -386,7 +393,7 @@ import Larasopp from 'larasopp';
 
 // Define types
 type AppChannels = {
-  'presence-chat': {
+  chat: {
     'App\\Events\\MessageSent': { text: string; author: string };
     'client-typing': { user: string };
   };
@@ -418,7 +425,7 @@ larasopp.addListener('open', () => {
 });
 
 // Subscribe to channel
-const chatListener = larasopp.subscribe('presence-chat');
+const chatListener = larasopp.subscribe('chat', 'presence');
 
 // Listen to events with full type safety
 chatListener.listen('App\\Events\\MessageSent', (data) => {
@@ -448,9 +455,9 @@ chatListener.error(({ message }) => {
 });
 
 // Tell the others
-larasopp.trigger('presence-chat', 'client-typing', {
+larasopp.trigger('chat', 'client-typing', {
   user: 'John'
-}, 'protected');
+}, 'protected', 'presence');
 
 // Get current user
 larasopp.user((user) => {
@@ -461,6 +468,18 @@ larasopp.user((user) => {
 chatListener.unsubscribe();
 larasopp.disconnect();
 ```
+
+## Migrating from 2.x
+
+The access modifier of a channel is given apart from its name. Update the client, larasopp-server and
+larasopp/larasopp together: 3.x does not read the `private-`/`presence-` prefixes of 2.x.
+
+- `subscribe('private-orders.5')` → `subscribe('orders.5', 'private')`, `subscribe('presence-room.1')` → `subscribe('room.1', 'presence')`.
+- `unsubscribe(channel, listener)` → `unsubscribe(channel, access, listener)`; `countListeners(channel, access)`.
+- `trigger(channel, event, message, permission)` takes the access modifier 5th: `trigger('orders.5', 'client-note', {...}, 'protected', 'private')`.
+  The deprecated `waitSubscribe` argument is gone.
+- The keys of the channel types are the bare names (`'orders.5'`, not `'private-orders.5'`).
+- `error()` gets `{ channel, access, message }`.
 
 ## Migrating from 1.x
 

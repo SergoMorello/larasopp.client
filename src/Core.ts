@@ -1,5 +1,5 @@
 import EventEmitter from "easy-event-emitter";
-import { ListenerEvents } from "./constants";
+import { ListenerEvents, channelKey } from "./constants";
 import type {
 	IConfig,
 	TListenerEvents,
@@ -211,24 +211,26 @@ abstract class Core {
 			this.flushQueue();
 			return;
 		}
+		// Channel messages carry their access modifier; those of the server itself (__SYSTEM) do not.
+		const key = json.access ? channelKey(json.channel, json.access) : json.channel;
 		if (json.type === 'error') {
 			if (this.config.debug) {
-				console.warn('ws_server_error', json.channel, json.message);
+				console.warn('ws_server_error', json.access, json.channel, json.message);
 			}
 			if (json.channel) {
-				this.events.emit(`${json.channel}:__ERROR`, { channel: json.channel, message: json.message });
+				this.events.emit(`${key}:__ERROR`, { channel: json.channel, access: json.access, message: json.message });
 			}else{
 				this.events.emit('error', { type: 'error', message: json.message } as unknown as Event);
 			}
 			return;
 		}
-		this.emitListener(json.event, json.channel);
-		this.events.emit(`${json.channel}:${json.event}`, json.message);
+		this.emitListener(json.event, key, json.channel);
+		this.events.emit(`${key}:${json.event}`, json.message);
 	}
 
-	private emitListener(method: TListenerEvents, channel: string): void {
+	private emitListener(method: TListenerEvents, key: string, channel: string): void {
 		if (ListenerEvents.includes(method)) {
-			this.events.emit(`${method}:${channel}`, {
+			this.events.emit(`${method}:${key}`, {
 				channel
 			});
 		}

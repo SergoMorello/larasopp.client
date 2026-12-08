@@ -8,8 +8,10 @@ import type {
 	TLeavingCallback,
 	THereCallback,
 	TErrorCallback,
+	TChannelAccess,
 	TUser
 } from "./types";
+import { channelKey } from "./constants";
 
 type TListenerCacheEvents = {
 	[event: string]: unknown;
@@ -17,14 +19,19 @@ type TListenerCacheEvents = {
 
 class Listener<TEvents = Record<string, unknown>, TUserType extends TUser = TUser> extends EventEmmiter.Stack {
 	private readonly context: Larasopp<any, TUserType>;
-	private channel: string;
+	public readonly channel: string;
+	public readonly access: TChannelAccess;
+	/** Prefix of the channel's events in the emitter: the same name with another access is another channel. */
+	private readonly key: string;
 	private listener?: EventListener;
 	private cacheEvents: TListenerCacheEvents;
 	private hereMap = new Map<string| number, TUserType>();
 
-	constructor(channel: string, context: Larasopp<any, TUserType>) {
+	constructor(channel: string, access: TChannelAccess, context: Larasopp<any, TUserType>) {
 		super([]);
 		this.channel = channel;
+		this.access = access;
+		this.key = channelKey(channel, access);
 		this.context = context;
 		this.cacheEvents = {};
 
@@ -40,7 +47,7 @@ class Listener<TEvents = Record<string, unknown>, TUserType extends TUser = TUse
 		if (withCache && this.hasCache(eventString)) {
 			callback(this.getCache(eventString) as TEvents[K]);
 		}
-		const listener = this.context.events.addListener(`${this.channel}:${eventString}`, (data) => {
+		const listener = this.context.events.addListener(`${this.key}:${eventString}`, (data) => {
 			callback(data as TEvents[K]);
 			if (withCache) this.pushCache(eventString, data);
 		});
@@ -57,7 +64,7 @@ class Listener<TEvents = Record<string, unknown>, TUserType extends TUser = TUse
 		if (withCache && this.hasCache(event)) {
 			callback(this.getCache(event) as T);
 		}
-		const listener = this.context.events.addListener(`${this.channel}:${event}`, (data) => {
+		const listener = this.context.events.addListener(`${this.key}:${event}`, (data) => {
 			callback(data as T);
 			if (withCache) this.pushCache(event, data);
 		});
@@ -66,7 +73,7 @@ class Listener<TEvents = Record<string, unknown>, TUserType extends TUser = TUse
 		return this;
 	}
 
-	/** Presence channels ("presence-…") only: the other members, kept up to date. */
+	/** Presence channels only: the other members, kept up to date. */
 	public here(callback: THereCallback<TUserType>, withCache = true): this {
 		this.joining((join) => {
 			if (!join) return;
@@ -97,19 +104,19 @@ class Listener<TEvents = Record<string, unknown>, TUserType extends TUser = TUse
 		return this.listenInternal('__ERROR', callback);
 	}
 
-	/** Presence channels ("presence-…") only. */
+	/** Presence channels only. */
 	public joining(callback: TJoiningCallback<TUserType>, withCache = false): this {
 		return this.listenInternal<TUserType>('__JOIN', callback, withCache);
 	}
 
-	/** Presence channels ("presence-…") only. */
+	/** Presence channels only. */
 	public leaving(callback: TLeavingCallback<TUserType>, withCache = false): this {
 		return this.listenInternal<TUserType>('__LEAVE', callback, withCache);
 	}
 
 	/** Removes this listener; the channel is left when no other listener uses it. */
 	public unsubscribe() {
-		this.context.unsubscribe(this.channel, this);
+		this.context.unsubscribe(this.channel, this.access, this);
 		this.remove();
 	}
 
